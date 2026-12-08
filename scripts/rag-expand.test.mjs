@@ -165,3 +165,86 @@ test('a named effort is not clamped onto one the template never offered', async 
     const [call] = models.calls
     assert.equal(clampThinkingLevel(call.model, call.options.reasoning), 'xhigh')
 })
+
+function refusingOnce(refusal, content) {
+    const calls = []
+    return {
+        calls,
+        streamSimple(model, context, options) {
+            calls.push({model, context, options})
+            const refused = calls.length === 1
+            const stream = createAssistantMessageEventStream()
+            const message = {
+                role: 'assistant',
+                content: refused ? [] : content,
+                stopReason: refused ? 'error' : 'stop',
+                errorMessage: refused ? refusal : undefined
+            }
+            stream.push(
+                refused ?
+                    {type: 'error', reason: 'error', error: message}
+                :   {type: 'done', reason: 'stop', message}
+            )
+            stream.end(message)
+            return stream
+        }
+    }
+}
+
+test('a caller that wants no thinking is asked at off, whatever the connection is set to', async () => {
+    const models = fakeModels([{type: 'text', text: 'Tween'}])
+    const complete = createCompletion({...CONNECTION, thinkingLevel: 'high'}, {models})
+
+    await complete({system: 'EXPAND', user: 'animate a value', maxTokens: 100, thinking: false})
+
+    assert.equal(models.calls[0].options.reasoning, 'off')
+})
+
+test('a model known to refuse off is asked at the least effort it has', async () => {
+    const models = fakeModels([{type: 'text', text: 'Tween'}])
+    const connection = {...CONNECTION, reasoningMandatory: true, thinkingLevels: ['high', 'low']}
+
+    await createCompletion(connection, {models})({system: 's', user: 'u', thinking: false})
+
+    assert.equal(models.calls.length, 1)
+    assert.equal(models.calls[0].options.reasoning, 'low')
+})
+
+test('a model that refuses off when asked is asked again at its least effort', async () => {
+    const models = refusingOnce('400 Reasoning is mandatory for this endpoint', [
+        {type: 'text', text: 'Tween, Animation'}
+    ])
+    const connection = {...CONNECTION, thinkingLevels: ['medium', 'high']}
+
+    const answer = await createCompletion(connection, {models})({
+        system: 's',
+        user: 'u',
+        thinking: false
+    })
+
+    assert.equal(answer, 'Tween, Animation')
+    assert.deepEqual(
+        models.calls.map(call => call.options.reasoning),
+        ['off', 'medium']
+    )
+})
+
+test('any other refusal of a no-thinking call is not asked twice', async () => {
+    const models = refusingOnce('connection refused', [{type: 'text', text: 'Tween'}])
+
+    await assert.rejects(
+        () => createCompletion(CONNECTION, {models})({system: 's', user: 'u', thinking: false}),
+        /connection refused/u
+    )
+    assert.equal(models.calls.length, 1)
+})
+
+test('a refusal is not retried for a caller that set no thinking hint', async () => {
+    const models = refusingOnce('Reasoning is mandatory', [{type: 'text', text: 'Tween'}])
+
+    await assert.rejects(
+        () => createCompletion(CONNECTION, {models})({system: 's', user: 'u'}),
+        /mandatory/u
+    )
+    assert.equal(models.calls.length, 1)
+})

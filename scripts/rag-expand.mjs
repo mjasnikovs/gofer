@@ -81,24 +81,38 @@ export function createCompletion(connection, {models: injected, persistCredentia
     const models =
         injected
         ?? (codex ? codexProviderFor(connection, persistCredential) : providerFor(connection))
-    return async ({system, user, maxTokens}) => {
+    return async ({system, user, maxTokens, thinking}) => {
         const model = codex ? models.getModel(CODEX_PROVIDER_ID, connection.model) : undefined
         if (codex && !model) {
             throw new Error(`The sub-agent's model '${connection.model}' is unavailable on ChatGPT`)
         }
-        const stream = models.streamSimple(
-            codex ? {...model, maxTokens} : modelFor(connection, maxTokens),
-            {systemPrompt: system, messages: [{role: 'user', content: user}]},
-            {
-                reasoning: piThinkingLevel(connection.thinkingLevel, connection),
-                timeoutMs: connection.timeoutMs ?? TUNING_DEFAULTS.timeoutMs,
-                maxRetries: connection.maxRetries ?? TUNING_DEFAULTS.maxRetries
+        const ask = async known => {
+            const level = thinking === false ? 'off' : known.thinkingLevel
+            const stream = models.streamSimple(
+                codex ? {...model, maxTokens} : modelFor(known, maxTokens),
+                {systemPrompt: system, messages: [{role: 'user', content: user}]},
+                {
+                    reasoning: piThinkingLevel(level, known),
+                    timeoutMs: known.timeoutMs ?? TUNING_DEFAULTS.timeoutMs,
+                    maxRetries: known.maxRetries ?? TUNING_DEFAULTS.maxRetries
+                }
+            )
+            const message = await stream.result()
+            if (message?.stopReason === 'error') {
+                throw new Error(message.errorMessage || 'the model returned an error')
             }
-        )
-        const message = await stream.result()
-        if (message?.stopReason === 'error') {
-            throw new Error(message.errorMessage || 'the model returned an error')
+            return textOf(message)
         }
-        return textOf(message)
+        try {
+            return await ask(connection)
+        } catch (error) {
+            if (thinking !== false || !saysReasoningIsMandatory(error)) throw error
+            return ask({...connection, reasoningMandatory: true})
+        }
     }
+}
+
+export function saysReasoningIsMandatory(error) {
+    const message = error instanceof Error ? error.message : String(error ?? '')
+    return /reasoning is mandatory/iu.test(message)
 }

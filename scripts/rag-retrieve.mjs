@@ -1,5 +1,8 @@
 import {readFileSync} from 'node:fs'
-import {createCompletion as defaultCreateCompletion} from './rag-expand.mjs'
+import {
+    createCompletion as defaultCreateCompletion,
+    saysReasoningIsMandatory
+} from './rag-expand.mjs'
 import {readableProviderError} from './provider-error.mjs'
 import {askDocs as defaultAskDocs} from './rag-ask.mjs'
 
@@ -111,11 +114,6 @@ export function createRetriever({
             return {error: error instanceof Error ? error.message : String(error)}
         }
     }
-}
-
-export function saysReasoningIsMandatory(error) {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    return /reasoning is mandatory/iu.test(message)
 }
 
 export function whenTheReaderCannotBeReached(error, passages) {
