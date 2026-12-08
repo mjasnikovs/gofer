@@ -216,45 +216,34 @@ pub(crate) fn pinned_editor() -> String {
     );
 }
 
-/// A loopback port nothing is listening on, for a transport this test is about to open.
+/// Below every platform's ephemeral range, so no `bind("127.0.0.1:0")` is ever handed one.
+const PORT_BASE: u16 = 20_000;
+const PORTS_PER_WORKER: u16 = 64;
+const WORKER_LANES: u16 = 128;
+
+/// A loopback port for a transport Godot binds later than this call.
 ///
-/// Bound and released rather than picked: the kernel will not hand the same port to the next caller
-/// while this one holds it, which is what stops two suites in one process choosing the same number.
+/// Dealt rather than probed. A probe releases its socket, and Godot binds seconds later, so the
+/// kernel can hand a second test process the same number in between. Each acceptance worker gets
+/// a lane instead; `GOFER_GODOT_WORKER` is its index, set by `scripts/godot-acceptance.mjs`.
 pub(crate) fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe listener");
-    let port = listener.local_addr().expect("probe address").port();
-    drop(listener);
-    port
-}
-
-/// The first port of the band this editor's debug server is dealt out of.
-///
-/// Below Linux's ephemeral range, so nothing a `bind("127.0.0.1:0")` probe returns is ever in it.
-const DEBUG_PORT_BASE: u16 = 20_000;
-/// How many live editors one acceptance worker can hold before its lane wraps.
-const DEBUG_PORTS_PER_WORKER: u16 = 64;
-
-/// A loopback port for this editor's debug server.
-///
-/// Dealt rather than probed, because [`free_port`] cannot help here. That probe releases its
-/// socket, and the only thing stopping the kernel handing the same number to the next caller is
-/// somebody holding it. Every other transport is bound within a second of the probe. This one is
-/// bound by Godot's debug server the first time somebody presses play — seconds later, or never —
-/// so between probe and bind the number is free for a second test process to be handed, and the
-/// collision this port exists to prevent comes straight back.
-///
-/// So each acceptance worker gets a lane of its own instead. `GOFER_GODOT_WORKER` is its index,
-/// set by `scripts/godot-acceptance.mjs`; a run without that variable is one process, and the
-/// counter alone keeps its editors apart.
-pub(crate) fn debug_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let worker = std::env::var("GOFER_GODOT_WORKER")
         .ok()
         .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(0)
-        % 128;
-    let slot = NEXT.fetch_add(1, Ordering::Relaxed) % DEBUG_PORTS_PER_WORKER;
-    DEBUG_PORT_BASE + worker * DEBUG_PORTS_PER_WORKER + slot
+        .unwrap_or(0);
+    for _ in 0..PORTS_PER_WORKER {
+        let port = lane_port(worker, NEXT.fetch_add(1, Ordering::Relaxed));
+        // A game orphaned by an earlier red run can still hold a number in this lane.
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("every port in acceptance worker {worker}'s lane is held by another process");
+}
+
+fn lane_port(worker: u16, slot: u16) -> u16 {
+    PORT_BASE + (worker % WORKER_LANES) * PORTS_PER_WORKER + slot % PORTS_PER_WORKER
 }
 
 /// The process-wide editor binding, for exactly as long as this value is alive.
@@ -475,7 +464,7 @@ impl<'a> Launch<'a> {
 
         environment.push((
             OsString::from("GOFER_DEBUG_PORT"),
-            OsString::from(debug_port().to_string()),
+            OsString::from(free_port().to_string()),
         ));
 
         let owned = self.config_home.is_none();
@@ -850,9 +839,36 @@ impl Session {
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// Named for the runner: `scripts/godot-acceptance.mjs` selects by `acceptance` in the test's
+/// path, so a module called `tests` here is a test that silently stops running.
+mod acceptance {
     use super::*;
+
+    #[test]
+    fn no_two_workers_are_dealt_the_same_port() {
+        let lane = |worker| (0..PORTS_PER_WORKER).map(move |slot| lane_port(worker, slot));
+        let mut dealt = std::collections::HashSet::new();
+        for worker in 0..WORKER_LANES {
+            for port in lane(worker) {
+                assert!(dealt.insert(port), "port {port} is in two lanes");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dealt_port_is_one_the_kernel_never_hands_out() {
+        let band = PORT_BASE..PORT_BASE + WORKER_LANES * PORTS_PER_WORKER;
+        assert!(band.contains(&free_port()));
+    }
+
+    #[test]
+    fn a_port_somebody_still_holds_is_not_dealt_again() {
+        let held = free_port();
+        let _holder = TcpListener::bind(("127.0.0.1", held)).expect("hold the dealt port");
+        for _ in 0..PORTS_PER_WORKER {
+            assert_ne!(free_port(), held, "a held port was dealt a second time");
+        }
+    }
 
     /// A worktree holds the addon its own run staged, never one another suite left in the fixture.
     ///
