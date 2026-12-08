@@ -4,6 +4,7 @@ import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/
 import {tmpdir} from 'node:os'
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {extractCommand} from './extract-archive.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outputDirectory = join(root, 'src-tauri/runtime')
@@ -30,17 +31,11 @@ async function download(url, destination) {
 }
 
 function extract(archive, directory) {
-    const command =
-        process.platform === 'win32' ?
-            [
-                'powershell',
-                [
-                    '-NoProfile',
-                    '-Command',
-                    `Expand-Archive -Path '${archive}' -DestinationPath '${directory}' -Force`
-                ]
-            ]
-        :   ['tar', ['-xJf', archive, '-C', directory]]
+    const command = extractCommand(
+        process.platform === 'win32' ? 'zip' : 'tar.xz',
+        archive,
+        directory
+    )
     const result = spawnSync(command[0], command[1], {encoding: 'utf8'})
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error(result.stderr || `Could not extract ${archive}`)

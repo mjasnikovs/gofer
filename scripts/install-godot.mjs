@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {pinnedGodotArtifacts, pinnedVersionPrefix} from './godot-binary.mjs'
+import {extractCommand} from './extract-archive.mjs'
 
 const PLATFORM_KEYS = Object.freeze({
     linux: 'linux-x86_64',
@@ -26,17 +27,7 @@ async function download(url, destination) {
 }
 
 function extract(archive, directory) {
-    const command =
-        process.platform === 'win32' ?
-            [
-                'powershell',
-                [
-                    '-NoProfile',
-                    '-Command',
-                    `Expand-Archive -Path '${archive}' -DestinationPath '${directory}' -Force`
-                ]
-            ]
-        :   ['unzip', ['-q', '-o', archive, '-d', directory]]
+    const command = extractCommand('zip', archive, directory)
     const result = spawnSync(command[0], command[1], {encoding: 'utf8'})
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error(result.stderr || `Could not extract ${archive}`)
