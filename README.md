@@ -67,7 +67,7 @@ Gofer cannot work in is not worth a gigabyte of models.
 
 ## Godot documentation RAG
 
-The project pins [`@mjasnikovs/gofer-rag`](https://github.com/mjasnikovs/gofer-rag) at `^0.3.0`. It
+The project pins [`@mjasnikovs/gofer-rag`](https://github.com/mjasnikovs/gofer-rag) at `^0.3.1`. It
 provides local retrieval and grounded answers over the Godot 4.7 documentation.
 
 The package requires Node.js 22.19 or newer and is a Node-only runtime dependency, so Tauri invokes
